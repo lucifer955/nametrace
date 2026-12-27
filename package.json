@@ -1,9 +1,9 @@
 {
 	"name": "nametrace",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"type": "module",
-	"description": "Static name availability checker for OSS projects.",
+	"description": "Compare project names across package registries and GitHub.",
 	"scripts": {
 		"test": "node --test",
 		"start": "live-server --open=src/index.html --port=5173"
