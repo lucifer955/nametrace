@@ -301,6 +301,10 @@ button[disabled] {
 	color: var(--danger);
 }
 
+.risk-level.unknown {
+	color: var(--unknown);
+}
+
 .suggestions-list {
 	list-style: none;
 	padding: 0;
