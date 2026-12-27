@@ -3,194 +3,123 @@
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<title>nametrace</title>
+		<title>nametrace: find a free project name</title>
+		<meta
+			name="description"
+			content="Compare project names across crates.io, npm, PyPI, NuGet, Homebrew and GitHub. Free, open source, no account."
+		/>
 		<link rel="icon" href="favicon.svg" type="image/svg+xml" />
+		<link rel="preconnect" href="https://fonts.googleapis.com" />
+		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+		<link
+			rel="stylesheet"
+			href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap"
+		/>
 		<link rel="stylesheet" href="style.css" />
-		<script defer src="app.js"></script>
+		<script>
+			// Set the saved theme before first paint to avoid a flash.
+			try {
+				const theme = localStorage.getItem("nametrace-theme");
+				if (theme) document.documentElement.dataset.theme = theme;
+			} catch {}
+		</script>
+		<script type="module" src="app.js"></script>
 	</head>
 	<body>
-		<main class="container">
-			<div class="theme-toggle-bar">
-				<button
-					id="themeToggle"
-					type="button"
-					class="theme-toggle"
-					aria-label="Toggle dark mode"
-					title="Toggle dark mode"
-				>
-					<span id="themeToggleIcon" aria-hidden="true">🌙</span>
-				</button>
-			</div>
-			<header class="page-header">
-				<div class="title-row">
-					<h1 id="appName">nametrace</h1>
-					<span id="appVersion" class="version-badge">v0.1.0</span>
-				</div>
-				<p class="subtitle">
-					Check a project name across major registries to avoid collisions
-					before you publish.
-				</p>
-				<p class="subtitle">
-					Results stream as they arrive, with a clear risk summary and
-					suggestions when needed.
-				</p>
-			</header>
+		<nav class="wrap">
+			<a class="brand" href="./">nametrace</a>
+			<a href="https://github.com/lucifer955/nametrace">Source on GitHub</a>
+			<button id="theme" type="button" aria-label="Switch light or dark theme">
+				<svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20">
+					<circle cx="10" cy="10" r="7" />
+					<path d="M10 3a7 7 0 0 1 0 14z" />
+				</svg>
+			</button>
+		</nav>
 
-			<section class="services">
-				<h2>Service filters</h2>
-				<p class="muted">Toggle which registries to include in checks.</p>
-				<ul class="services-list">
-					<li>
-						<label class="service-toggle">
-							<input
-								type="checkbox"
-								name="serviceFilter"
-								value="crates"
-								checked
-							/>
-							<span class="service-icon">🦀</span>crates.io
-						</label>
-					</li>
-					<li>
-						<label class="service-toggle">
-							<input
-								type="checkbox"
-								name="serviceFilter"
-								value="github"
-								checked
-							/>
-							<span class="service-icon">🐙</span>GitHub
-						</label>
-					</li>
-					<li>
-						<label class="service-toggle">
-							<input
-								type="checkbox"
-								name="serviceFilter"
-								value="homebrew"
-								checked
-							/>
-							<span class="service-icon">🍺</span>Homebrew
-						</label>
-					</li>
-					<li>
-						<label class="service-toggle">
-							<input type="checkbox" name="serviceFilter" value="npm" checked />
-							<span class="service-icon">📦</span>npm
-						</label>
-					</li>
-					<li>
-						<label class="service-toggle">
-							<input
-								type="checkbox"
-								name="serviceFilter"
-								value="nuget"
-								checked
-							/>
-							<span class="service-icon">🧩</span>NuGet
-						</label>
-					</li>
-					<li>
-						<label class="service-toggle">
-							<input
-								type="checkbox"
-								name="serviceFilter"
-								value="powershell"
-								checked
-							/>
-							<span class="service-icon">💻</span>
-							<span class="service-name">PowerShell Gallery</span>
-						</label>
-					</li>
-					<li>
-						<label class="service-toggle">
-							<input
-								type="checkbox"
-								name="serviceFilter"
-								value="pypi"
-								checked
-							/>
-							<span class="service-icon">🐍</span>PyPI
-						</label>
-					</li>
-					<li>
-						<label class="service-toggle">
-							<input
-								type="checkbox"
-								name="serviceFilter"
-								value="rubygems"
-								checked
-							/>
-							<span class="service-icon">💎</span>RubyGems
-						</label>
-					</li>
-					<li>
-						<label class="service-toggle">
-							<input
-								type="checkbox"
-								name="serviceFilter"
-								value="maven"
-								checked
-							/>
-							<span class="service-icon">☕</span>Maven Central
-						</label>
-					</li>
-				</ul>
-			</section>
-
-			<section class="checker">
-				<label for="nameInput" class="input-label">Project name</label>
-				<div class="input-row">
+		<main>
+			<section class="ask wrap">
+				<h1>Find a project name nobody is using</h1>
+				<form id="form" class="field">
+					<ul id="chips" aria-label="Names being compared"></ul>
 					<input
-						id="nameInput"
-						name="name"
+						id="name"
 						type="text"
-						placeholder="e.g. worklog"
+						aria-label="Add a name"
+						aria-describedby="message"
+						placeholder="Type a name, press Enter"
 						autocomplete="off"
+						autocapitalize="none"
+						spellcheck="false"
+						enterkeyhint="done"
 					/>
-					<button id="checkButton" type="button">Check</button>
+					<button type="submit">Add</button>
+				</form>
+				<p id="message" role="alert"></p>
+				<fieldset id="kinds">
+					<legend>I'm publishing a</legend>
+				</fieldset>
+			</section>
+
+			<div id="output" hidden>
+				<section id="verdict" class="verdict">
+					<div class="wrap">
+						<p id="headline" role="status"></p>
+						<p id="winner"></p>
+						<p id="summary"></p>
+						<div class="actions">
+							<button id="copy" type="button">Copy link to results</button>
+							<button id="retry" type="button" hidden>Retry failed checks</button>
+						</div>
+					</div>
+				</section>
+
+				<section class="wrap">
+					<h2>All names, safest first</h2>
+					<table>
+						<thead>
+							<tr id="columns"></tr>
+						</thead>
+						<tbody id="rows"></tbody>
+					</table>
+				</section>
+
+				<section class="wrap more">
+					<div>
+						<h2>Try a variation</h2>
+						<p>Based on <strong class="picked"></strong>. Adds it to the comparison.</p>
+						<div id="variations"></div>
+					</div>
+					<div>
+						<h2>Check these yourself</h2>
+						<p>
+							Browsers can't read these registries reliably. Look up
+							<strong class="picked"></strong> on each site.
+						</p>
+						<div id="manual"></div>
+					</div>
+				</section>
+			</div>
+
+			<section class="wrap more notes">
+				<div>
+					<h2>How risk is decided</h2>
+					<p>
+						<strong>High:</strong> taken on a registry you chose.
+						<strong>Medium:</strong> a GitHub repo with 100 or more stars has the
+						same name. <strong>Low:</strong> neither. If a check fails, the risk is
+						<strong>unknown</strong>.
+					</p>
 				</div>
-				<p id="inputError" class="input-error" role="alert"></p>
-			</section>
-
-			<section class="results" aria-live="polite">
-				<h2>Results</h2>
-				<table class="results-table">
-					<thead>
-						<tr>
-							<th>Ecosystem</th>
-							<th>Status</th>
-							<th>Details</th>
-						</tr>
-					</thead>
-					<tbody id="resultsBody">
-						<tr>
-							<td colspan="3" class="empty">Run a check to see results.</td>
-						</tr>
-					</tbody>
-				</table>
-			</section>
-
-			<section class="risk">
-				<h2>Risk summary</h2>
-				<div id="riskSummary" class="risk-summary">
-					<p class="muted">No data yet.</p>
+				<div>
+					<h2>Before you publish</h2>
+					<p>
+						Results are best-effort and can change. A free name isn't reserved,
+						registries may still refuse it, and this isn't a trademark search.
+					</p>
 				</div>
-			</section>
-
-			<section class="suggestions">
-				<h2>Suggested alternatives</h2>
-				<ul id="suggestionsList" class="suggestions-list">
-					<li class="muted">Suggestions appear when risk is medium or high.</li>
-				</ul>
-			</section>
-
-			<section class="disclaimer">
-				<p>
-					Results are best-effort. Availability may change at any time. This
-					tool does not guarantee name ownership.
-				</p>
 			</section>
 		</main>
+		<noscript>nametrace needs JavaScript to check names.</noscript>
 	</body>
 </html>

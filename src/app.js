@@ -1,1031 +1,320 @@
-const APP_NAME = "nametrace";
-const APP_VERSION = "0.1.0";
-const nameInput = document.getElementById("nameInput");
-const checkButton = document.getElementById("checkButton");
-const inputError = document.getElementById("inputError");
-const resultsBody = document.getElementById("resultsBody");
-const riskSummary = document.getElementById("riskSummary");
-const suggestionsList = document.getElementById("suggestionsList");
-const appVersion = document.getElementById("appVersion");
-const appName = document.getElementById("appName");
-const themeToggle = document.getElementById("themeToggle");
-const themeToggleIcon = document.getElementById("themeToggleIcon");
+import { MANUAL_REGISTRIES, REGISTRIES, checkName } from "./registries.js";
+import { KINDS, MAX_NAMES, joinWords, parseNames, rank, variations } from "./risk.js";
 
-const BASE_SUGGESTIONS = [
-	(name) => `${name}-rs`,
-	(name) => `git-${name}`,
-	(name) => `${name}-cli`,
-	(name) => `${name}-dev`,
-	(name) => `${name}x`,
-];
+const $ = (id) => document.getElementById(id);
 
-const SERVICES = [
-	{
-		key: "crates",
-		label: "crates.io",
-		check: checkCrates,
-	},
-	{
-		key: "github",
-		label: "GitHub",
-		check: checkGitHub,
-		formatDetails: buildGitHubDetails,
-	},
-	{
-		key: "homebrew",
-		label: "Homebrew",
-		check: checkHomebrew,
-	},
-	{
-		key: "npm",
-		label: "npm",
-		check: checkNpm,
-	},
-	{
-		key: "nuget",
-		label: "NuGet",
-		check: checkNuGet,
-	},
-	{
-		key: "powershell",
-		label: "PowerShell Gallery",
-		check: checkPowerShellGallery,
-	},
-	{
-		key: "pypi",
-		label: "PyPI",
-		check: checkPyPi,
-	},
-	{
-		key: "rubygems",
-		label: "RubyGems",
-		check: checkRubyGems,
-	},
-	{
-		key: "maven",
-		label: "Maven Central",
-		check: checkMavenCentral,
-	},
-];
+const state = { names: [], kind: KINDS[0], picked: null };
+/** results[name][registryKey] = { status, note }. Kept while the page is open. */
+// No prototype, so names like "constructor" are safe keys.
+const results = Object.create(null);
+const LABELS = {
+	free: "Free",
+	similar: "Similar",
+	taken: "Taken",
+	unknown: "No answer",
+};
 
-checkButton.addEventListener("click", () => {
-	handleCheck();
-});
-
-nameInput.addEventListener("keydown", (event) => {
-	if (event.key === "Enter") {
-		handleCheck();
+/** Builds an element. Text is never parsed as HTML. */
+function el(tag, props = {}, ...children) {
+	const node = document.createElement(tag);
+	for (const [key, value] of Object.entries(props)) {
+		if (key.startsWith("on")) {
+			node.addEventListener(key.slice(2), value);
+		} else {
+			node.setAttribute(key, value);
+		}
 	}
-});
-
-if (appVersion) {
-	appVersion.textContent = `v${APP_VERSION}`;
+	node.append(...children);
+	return node;
 }
 
-if (appName) {
-	appName.textContent = APP_NAME;
+// One request at a time per registry keeps us polite and within rate limits.
+const queues = {};
+const queued = new Set();
+
+function runChecks() {
+	for (const name of state.names) {
+		results[name] ??= {};
+		for (const registry of REGISTRIES) {
+			const id = `${registry.key}/${name}`;
+			if (
+				!state.kind.uses.includes(registry.key) ||
+				results[name][registry.key] ||
+				queued.has(id)
+			) {
+				continue;
+			}
+			queued.add(id);
+			queues[registry.key] = (queues[registry.key] ?? Promise.resolve()).then(
+				async () => {
+					// Skip work for names removed while waiting.
+					if (state.names.includes(name)) {
+						results[name][registry.key] = await checkName(registry, name);
+					}
+					queued.delete(id);
+					render();
+				},
+			);
+		}
+	}
 }
 
-if (document?.title) {
-	document.title = APP_NAME;
+function update() {
+	const url = new URL(location.href);
+	url.search = "";
+	if (state.names.length > 0) {
+		url.searchParams.set("names", state.names.join(","));
+		if (state.kind !== KINDS[0]) {
+			url.searchParams.set("for", state.kind.key);
+		}
+	}
+	history.replaceState(null, "", url);
+	runChecks();
+	render();
 }
 
-const THEME_STORAGE_KEY = "nametrace-theme";
+function addNames(text) {
+	const { names, invalid } = parseNames(text);
+	const fresh = names.filter((name) => !state.names.includes(name));
+	const room = MAX_NAMES - state.names.length;
+	state.names.push(...fresh.slice(0, room));
 
-function applyTheme(theme) {
-	if (!document?.body) {
-		return;
-	}
-	document.body.dataset.theme = theme;
-	if (themeToggleIcon) {
-		themeToggleIcon.textContent = theme === "dark" ? "☀️" : "🌙";
-	}
-	if (themeToggle) {
-		themeToggle.setAttribute(
-			"aria-label",
-			theme === "dark" ? "Switch to light mode" : "Switch to dark mode",
+	const problems = [];
+	if (invalid.length > 0) {
+		problems.push(
+			`Can't use ${joinWords(invalid)}. Names need letters, numbers, dashes, dots or underscores.`,
 		);
-		themeToggle.title =
-			theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
 	}
+	if (fresh.length > room) {
+		problems.push(`You can compare up to ${MAX_NAMES} names. Remove one to add another.`);
+	}
+	$("message").textContent = problems.join(" ");
+	update();
+	return problems.length === 0;
 }
 
-function getInitialTheme() {
-	const stored = localStorage.getItem(THEME_STORAGE_KEY);
-	if (stored === "light" || stored === "dark") {
-		return stored;
+function removeName(name) {
+	state.names = state.names.filter((other) => other !== name);
+	if (state.picked === name) {
+		state.picked = null;
 	}
-	if (window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
-		return "dark";
-	}
-	return "light";
+	$("message").textContent = "";
+	update();
+	$("name").focus();
 }
 
-const initialTheme = getInitialTheme();
-applyTheme(initialTheme);
-
-if (themeToggle) {
-	themeToggle.addEventListener("click", () => {
-		const nextTheme = document.body.dataset.theme === "dark" ? "light" : "dark";
-		applyTheme(nextTheme);
-		localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
-	});
-}
-
-function getEnabledServiceKeys() {
-	const inputs = Array.from(
-		document.querySelectorAll('input[name="serviceFilter"]'),
+function renderInputs() {
+	$("chips").replaceChildren(
+		...state.names.map((name) =>
+			el(
+				"li",
+				{},
+				name,
+				el(
+					"button",
+					{
+						type: "button",
+						id: `remove-${name}`,
+						"aria-label": `Remove ${name}`,
+						onclick: () => removeName(name),
+					},
+					"×",
+				),
+			),
+		),
 	);
-	const enabled = inputs
-		.filter((input) => input.checked)
-		.map((input) => input.value);
-	return new Set(enabled);
-}
-
-function getEnabledServices() {
-	const enabled = getEnabledServiceKeys();
-	return SERVICES.filter((service) => enabled.has(service.key));
-}
-
-function normalizeName(value) {
-	return value.trim().toLowerCase();
-}
-
-function setLoading(isLoading) {
-	checkButton.disabled = isLoading;
-	checkButton.textContent = isLoading ? "Checking..." : "Check";
-}
-
-function clearOutput(enabledServices) {
-	const checks = {};
-	for (const service of enabledServices) {
-		if (service.key === "github") {
-			checks[service.key] = {
-				status: "unknown",
-				details: "Checking...",
-				count: 0,
-				examples: [],
-				exact: false,
-			};
-			continue;
-		}
-		if (service.key === "homebrew") {
-			checks[service.key] = {
-				status: "unknown",
-				details: "Checking...",
-				note: "best-effort",
-			};
-			continue;
-		}
-		checks[service.key] = { status: "unknown", details: "Checking..." };
+	for (const button of $("kinds").querySelectorAll("button")) {
+		button.setAttribute("aria-pressed", button.id === `kind-${state.kind.key}`);
 	}
-
-	renderTable(checks, enabledServices);
-	if (
-		enabledServices.some((service) => service.key === "crates") &&
-		enabledServices.some((service) => service.key === "github")
-	) {
-		riskSummary.innerHTML = `<p class="muted">Waiting for crates.io and GitHub...</p>`;
-	} else {
-		riskSummary.innerHTML = `<p class="muted">Enable crates.io and GitHub to see risk summary.</p>`;
-	}
-	suggestionsList.innerHTML = `<li class="muted">Waiting for risk summary...</li>`;
-	return checks;
 }
 
-async function handleCheck() {
-	const name = normalizeName(nameInput.value);
-	inputError.textContent = "";
-
-	if (!name) {
-		inputError.textContent = "Please enter a project name.";
-		return;
+function renderCell(registry, name) {
+	if (!state.kind.uses.includes(registry.key)) {
+		return el("td", { class: "off" }, el("span", { class: "skipped" }, "Skipped"));
 	}
-
-	setLoading(true);
-	const enabledServices = getEnabledServices();
-	if (enabledServices.length === 0) {
-		riskSummary.innerHTML = `<p class="muted">Select at least one service to run checks.</p>`;
-		suggestionsList.innerHTML = `<li class="muted">No services selected.</li>`;
-		resultsBody.innerHTML = `
-      <tr>
-        <td colspan="3" class="empty">Select services to run checks.</td>
-      </tr>
-    `;
-		setLoading(false);
-		return;
+	const result = results[name]?.[registry.key];
+	const cell = el("td", { "data-label": registry.label });
+	if (!result) {
+		cell.append(el("span", { class: "badge pending", role: "img", "aria-label": "Checking" }));
+		return cell;
 	}
-	const checks = clearOutput(enabledServices);
-	// `checks` starts with placeholders, so track real results separately.
-	const completed = new Set();
-	let riskReady = false;
-
-	const pending = enabledServices.map((service) =>
-		service.check(name).then((result) => {
-			checks[service.key] = result;
-			completed.add(service.key);
-			renderTable(checks, enabledServices);
-
-			if (!riskReady && completed.has("crates") && completed.has("github")) {
-				const resultData = buildResult(
-					name,
-					checks.crates,
-					checks.github,
-					checks.homebrew,
-					checks.npm,
-					checks.nuget,
-					checks.powershell,
-					checks.pypi,
-					checks.rubygems,
-					checks.maven,
-				);
-				renderRisk(resultData);
-				void renderSuggestions(resultData);
-				riskReady = true;
-			}
-		}),
+	const badge = { class: `badge ${result.status}` };
+	cell.append(
+		result.status === "free"
+			? el("span", badge, LABELS.free)
+			: el("a", { ...badge, href: registry.page(name) }, LABELS[result.status]),
+		el("small", {}, result.note),
 	);
-
-	await Promise.all(pending);
-	setLoading(false);
+	return cell;
 }
 
-const CORS_PROXY = "https://api.allorigins.win/raw?url=";
-const JINA_PROXY = "https://r.jina.ai/http://";
+const RISK = {
+	low: "Low risk",
+	medium: "Medium risk",
+	high: "High risk",
+	unknown: "Unknown risk",
+	pending: "Checking",
+};
 
-function buildAllOriginsUrl(url) {
-	return `${CORS_PROXY}${encodeURIComponent(url)}`;
-}
-
-function buildJinaUrl(url) {
-	return `${JINA_PROXY}${url.replace(/^https?:\/\//, "")}`;
-}
-
-async function fetchJsonWithCorsFallback(url, options = {}) {
-	const { preferProxy = false } = options;
-	if (preferProxy) {
-		try {
-			const proxyResponse = await fetch(
-				`${CORS_PROXY}${encodeURIComponent(url)}`,
-			);
-			if (!proxyResponse.ok) {
-				return { ok: false, response: proxyResponse };
-			}
-			const data = await proxyResponse.json();
-			return { ok: true, response: proxyResponse, data, viaProxy: true };
-		} catch (proxyError) {
-			return { ok: false, response: null, error: proxyError };
-		}
-	}
-
-	try {
-		const response = await fetch(url);
-		if (!response.ok) {
-			return { ok: false, response };
-		}
-		const data = await response.json();
-		return { ok: true, response, data };
-	} catch (error) {
-		try {
-			const proxyResponse = await fetch(
-				`${CORS_PROXY}${encodeURIComponent(url)}`,
-			);
-			if (!proxyResponse.ok) {
-				return { ok: false, response: proxyResponse };
-			}
-			const data = await proxyResponse.json();
-			return { ok: true, response: proxyResponse, data, viaProxy: true };
-		} catch (proxyError) {
-			return { ok: false, response: null, error: proxyError };
-		}
-	}
-}
-
-async function fetchTextWithCorsFallback(url, options = {}) {
-	const { preferProxy = false, proxyProviders = [buildAllOriginsUrl] } =
-		options;
-
-	const tryProxy = async () => {
-		let lastResponse = null;
-		let lastError = null;
-		for (const provider of proxyProviders) {
-			try {
-				const proxyUrl = provider(url);
-				const proxyResponse = await fetch(proxyUrl);
-				if (!proxyResponse.ok) {
-					lastResponse = proxyResponse;
-					continue;
-				}
-				const data = await proxyResponse.text();
-				return { ok: true, response: proxyResponse, data, viaProxy: true };
-			} catch (proxyError) {
-				lastError = proxyError;
-			}
-		}
-		return { ok: false, response: lastResponse, error: lastError };
+function renderVerdict(ranked) {
+	const pending = ranked.some((row) => row.level === "pending");
+	const [best] = ranked;
+	const headline = {
+		low: ranked.length > 1 ? "Your safest choice" : "This name looks free",
+		medium: "Free to publish, but not unique",
+		unknown: "We couldn't check everything",
+		high: ranked.length > 1 ? "All of these are taken. The closest is" : "This name is taken",
 	};
-
-	if (preferProxy) {
-		return await tryProxy();
+	const summary = {
+		low: "No exact matches on the registries you chose.",
+		medium: `${best.reason}. People may mix the two up.`,
+		unknown: `${best.reason}. Check again before you decide.`,
+		high: `${best.reason}. Try a variation below, or add another name.`,
+	};
+	const text = pending ? "Checking names" : headline[best.level];
+	// Only touch the live region when it changes, so it is announced once.
+	if ($("headline").textContent !== text) {
+		$("headline").textContent = text;
 	}
-
-	try {
-		const response = await fetch(url);
-		if (!response.ok) {
-			return { ok: false, response };
-		}
-		const data = await response.text();
-		return { ok: true, response, data };
-	} catch (error) {
-		return await tryProxy();
-	}
+	$("winner").textContent = pending && ranked.length > 1 ? "…" : best.name;
+	$("summary").textContent = pending ? "Results appear as each registry answers." : summary[best.level];
+	$("retry").hidden = !state.names.some((name) =>
+		state.kind.uses.some((key) => results[name]?.[key]?.status === "unknown"),
+	);
 }
 
-function formatExamples(examples) {
-	if (!Array.isArray(examples) || examples.length === 0) {
-		return "";
-	}
+function render() {
+	const focused = document.activeElement?.id;
+	renderInputs();
+	$("output").hidden = state.names.length === 0;
 
-	const trimmed = examples
-		.map((item) => (typeof item === "string" ? item.trim() : ""))
-		.filter(Boolean)
-		.slice(0, 2)
-		.map((item) => (item.length > 40 ? `${item.slice(0, 37)}…` : item));
+	if (state.names.length > 0) {
+		const ranked = rank(state.names, results, state.kind.uses);
+		const picked = state.picked ?? ranked[0].name;
+		renderVerdict(ranked);
 
-	return trimmed.length ? `Examples: ${trimmed.join(", ")}` : "";
-}
-
-function clampDetails(text, maxLength = 140) {
-	if (typeof text !== "string") {
-		return "";
-	}
-	if (text.length <= maxLength) {
-		return text;
-	}
-	return `${text.slice(0, maxLength - 1)}…`;
-}
-
-async function checkCrates(name) {
-	const url = `https://crates.io/api/v1/crates/${encodeURIComponent(name)}`;
-
-	try {
-		const response = await fetch(url);
-
-		if (response.status === 404) {
-			return { status: "not_found", details: "No crate found" };
-		}
-
-		if (!response.ok) {
-			return {
-				status: "unknown",
-				details: `Error: ${response.status}`,
-			};
-		}
-
-		const data = await response.json();
-		const version = data?.crate?.max_version || "";
-		return {
-			status: "taken",
-			details: version ? `${name} v${version}` : `${name} exists`,
-		};
-	} catch (error) {
-		return {
-			status: "unknown",
-			details: "Network error",
-		};
-	}
-}
-
-async function checkGitHub(name) {
-	const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(
-		`${name} in:name`,
-	)}`;
-
-	try {
-		const response = await fetch(url);
-
-		if (response.status === 403) {
-			return {
-				status: "unknown",
-				details: "Rate limit exceeded",
-				count: 0,
-				examples: [],
-				exact: false,
-			};
-		}
-
-		if (!response.ok) {
-			return {
-				status: "unknown",
-				details: `Error: ${response.status}`,
-				count: 0,
-				examples: [],
-				exact: false,
-			};
-		}
-
-		const data = await response.json();
-		const items = Array.isArray(data.items) ? data.items : [];
-		const totalCount =
-			typeof data.total_count === "number" ? data.total_count : 0;
-		const examples = items.slice(0, 3).map((item) => item.name);
-		const exact = items.some(
-			(item) => item.name?.toLowerCase() === name.toLowerCase(),
+		$("rows").replaceChildren(
+			...ranked.map(({ name, level, reason }) =>
+				el(
+					"tr",
+					{},
+					el(
+						"th",
+						{ scope: "row" },
+						el(
+							"button",
+							{
+								type: "button",
+								id: `pick-${name}`,
+								"aria-pressed": name === picked,
+								onclick: () => {
+									state.picked = name;
+									render();
+								},
+							},
+							name,
+						),
+					),
+					el("td", {}, el("strong", {}, RISK[level]), el("small", {}, reason)),
+					...REGISTRIES.map((registry) => renderCell(registry, name)),
+				),
+			),
 		);
 
-		let status = "not_found";
-		let details = "No repositories found";
-
-		if (exact) {
-			status = "taken";
-			details = "Exact repo name exists";
-		} else if (totalCount > 0) {
-			status = "similar";
-			details = `${totalCount} repos`;
+		for (const node of document.querySelectorAll(".picked")) {
+			node.textContent = picked;
 		}
+		$("variations").replaceChildren(
+			...variations(picked)
+				.filter((name) => !state.names.includes(name))
+				.map((name) =>
+					el("button", { type: "button", id: `add-${name}`, onclick: () => addNames(name) }, name),
+				),
+		);
+		$("manual").replaceChildren(
+			...MANUAL_REGISTRIES.map(({ label, page }) => el("a", { href: page(picked) }, label)),
+		);
+	}
 
-		return { status, details, count: totalCount, examples, exact };
-	} catch (error) {
-		return {
-			status: "unknown",
-			details: "Network error",
-			count: 0,
-			examples: [],
-			exact: false,
-		};
+	// Re-rendering replaces buttons, so give keyboard focus back.
+	if (focused && document.activeElement?.id !== focused) {
+		document.getElementById(focused)?.focus({ preventScroll: true });
 	}
 }
 
-async function checkHomebrew(name) {
-	const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(
-		`brew ${name} in:name`,
-	)}`;
+$("kinds").append(
+	...KINDS.map((kind) =>
+		el(
+			"button",
+			{
+				type: "button",
+				id: `kind-${kind.key}`,
+				onclick: () => {
+					state.kind = kind;
+					update();
+				},
+			},
+			kind.label,
+		),
+	),
+);
+$("columns").append(
+	...["Name", "Collision risk", ...REGISTRIES.map((r) => r.label)].map((label) =>
+		el("th", { scope: "col" }, label),
+	),
+);
 
+$("form").addEventListener("submit", (event) => {
+	event.preventDefault();
+	if (addNames($("name").value)) {
+		$("name").value = "";
+	}
+});
+$("name").addEventListener("keydown", (event) => {
+	if (event.key === "," && !event.isComposing) {
+		event.preventDefault();
+		$("form").requestSubmit();
+	} else if (event.key === "Backspace" && !event.target.value && state.names.length > 0) {
+		removeName(state.names.at(-1));
+	}
+});
+
+$("copy").addEventListener("click", async () => {
+	let message = "Link copied";
 	try {
-		const response = await fetch(url);
-
-		if (response.status === 403) {
-			return {
-				status: "unknown",
-				details: "Rate limit exceeded",
-				note: "best-effort",
-			};
-		}
-
-		if (!response.ok) {
-			return {
-				status: "unknown",
-				details: `Error: ${response.status}`,
-				note: "best-effort",
-			};
-		}
-
-		const data = await response.json();
-		const totalCount =
-			typeof data.total_count === "number" ? data.total_count : 0;
-
-		if (totalCount === 0) {
-			return {
-				status: "not_found",
-				details: "Not found (best-effort)",
-				note: "best-effort",
-			};
-		}
-
-		return {
-			status: "similar",
-			details: `${totalCount} results (best-effort)`,
-			note: "best-effort",
-		};
-	} catch (error) {
-		return {
-			status: "unknown",
-			details: "Network error",
-			note: "best-effort",
-		};
+		await navigator.clipboard.writeText(location.href);
+	} catch {
+		message = "Copy the link from the address bar";
 	}
-}
+	$("copy").textContent = message;
+	setTimeout(() => {
+		$("copy").textContent = "Copy link to results";
+	}, 2000);
+});
+$("retry").addEventListener("click", () => {
+	for (const name of state.names) {
+		for (const key of state.kind.uses) {
+			if (results[name][key]?.status === "unknown") {
+				delete results[name][key];
+			}
+		}
+	}
+	update();
+});
 
-async function checkNpm(name) {
-	const url = `https://registry.npmjs.org/${encodeURIComponent(name)}`;
-
+$("theme").addEventListener("click", () => {
+	const root = document.documentElement;
+	const isDark = getComputedStyle(root).colorScheme.startsWith("light dark")
+		? matchMedia("(prefers-color-scheme: dark)").matches
+		: root.dataset.theme === "dark";
+	root.dataset.theme = isDark ? "light" : "dark";
 	try {
-		const response = await fetch(url);
-
-		if (response.status === 404) {
-			const searchUrl = `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(
-				name,
-			)}&size=3`;
-			const searchResponse = await fetch(searchUrl);
-			if (!searchResponse.ok) {
-				return {
-					status: "unknown",
-					details: `Search error: ${searchResponse.status}`,
-				};
-			}
-			const searchData = await searchResponse.json();
-			const total = typeof searchData.total === "number" ? searchData.total : 0;
-			const objects = Array.isArray(searchData.objects)
-				? searchData.objects
-				: [];
-			const examples = objects
-				.slice(0, 3)
-				.map((item) => item?.package?.name)
-				.filter(Boolean);
-			if (total > 0) {
-				const exampleText = formatExamples(examples);
-				return {
-					status: "similar",
-					details: [`${total} results`, exampleText]
-						.filter(Boolean)
-						.join(" · "),
-				};
-			}
-			return { status: "not_found", details: "No package found" };
-		}
-
-		if (!response.ok) {
-			return { status: "unknown", details: `Error: ${response.status}` };
-		}
-
-		const data = await response.json();
-		const latest = data?.["dist-tags"]?.latest;
-		return {
-			status: "taken",
-			details: latest ? `${name}@${latest}` : `${name} exists`,
-		};
-	} catch (error) {
-		return { status: "unknown", details: "Network error" };
+		localStorage.setItem("nametrace-theme", root.dataset.theme);
+	} catch {
+		// Private browsing: the theme just won't be remembered.
 	}
-}
+});
 
-async function checkNuGet(name) {
-	const url = `https://api.nuget.org/v3/registration5-semver1/${encodeURIComponent(
-		name.toLowerCase(),
-	)}/index.json`;
-
-	try {
-		const response = await fetch(url);
-
-		if (response.status === 404) {
-			const searchUrl = `https://azuresearch-usnc.nuget.org/query?q=${encodeURIComponent(
-				name,
-			)}&prerelease=false&take=3`;
-			const searchResponse = await fetch(searchUrl);
-			if (!searchResponse.ok) {
-				return {
-					status: "unknown",
-					details: `Search error: ${searchResponse.status}`,
-				};
-			}
-			const searchData = await searchResponse.json();
-			const total =
-				typeof searchData.totalHits === "number" ? searchData.totalHits : 0;
-			const entries = Array.isArray(searchData.data) ? searchData.data : [];
-			const examples = entries
-				.slice(0, 3)
-				.map((item) => item?.id)
-				.filter(Boolean);
-			if (total > 0) {
-				const exampleText = formatExamples(examples);
-				return {
-					status: "similar",
-					details: [`${total} results`, exampleText]
-						.filter(Boolean)
-						.join(" · "),
-				};
-			}
-			return { status: "not_found", details: "No package found" };
-		}
-
-		if (!response.ok) {
-			return { status: "unknown", details: `Error: ${response.status}` };
-		}
-
-		const data = await response.json();
-		const count = data?.count || 0;
-		return {
-			status: count > 0 ? "taken" : "not_found",
-			details: count > 0 ? "Package exists" : "No package found",
-		};
-	} catch (error) {
-		return { status: "unknown", details: "Network error" };
-	}
-}
-
-async function checkPowerShellGallery(name) {
-	const url = `https://www.powershellgallery.com/api/v2/FindPackagesById()?id='${encodeURIComponent(
-		name,
-	)}'`;
-
-	try {
-		const result = await fetchTextWithCorsFallback(url, {
-			preferProxy: true,
-			proxyProviders: [buildJinaUrl, buildAllOriginsUrl],
-		});
-		if (!result.ok) {
-			const status = result.response?.status;
-			return {
-				status: "unknown",
-				details: status ? `Error: ${status}` : "Network error",
-			};
-		}
-
-		const text = result.data;
-		const hasEntry = text.includes("<entry>");
-		const viaProxyNote = result.viaProxy ? " (via CORS proxy)" : "";
-		if (hasEntry) {
-			return {
-				status: "taken",
-				details: `Module exists${viaProxyNote}`,
-			};
-		}
-
-		const searchUrl = `https://www.powershellgallery.com/api/v2/Search()?searchTerm='${encodeURIComponent(
-			name,
-		)}'&includePrerelease=false`;
-		const searchResult = await fetchTextWithCorsFallback(searchUrl, {
-			preferProxy: true,
-			proxyProviders: [buildJinaUrl, buildAllOriginsUrl],
-		});
-		if (!searchResult.ok) {
-			const status = searchResult.response?.status;
-			return {
-				status: "unknown",
-				details: status ? `Search error: ${status}` : "Search error",
-			};
-		}
-		const searchText = searchResult.data;
-		const entryMatches = searchText.match(/<entry>/g) || [];
-		const titles = [];
-		const titleRegex = /<title[^>]*>([^<]+)<\/title>/g;
-		let titleMatch = titleRegex.exec(searchText);
-		while (titleMatch && titles.length < 3) {
-			const title = titleMatch[1]?.trim();
-			if (title && !title.toLowerCase().includes("search")) {
-				titles.push(title);
-			}
-			titleMatch = titleRegex.exec(searchText);
-		}
-		const total = entryMatches.length;
-		if (total > 0) {
-			const exampleText = formatExamples(titles);
-			const searchViaProxyNote = searchResult.viaProxy
-				? " (via CORS proxy)"
-				: "";
-			return {
-				status: "similar",
-				details: [`${total} results${searchViaProxyNote}`, exampleText]
-					.filter(Boolean)
-					.join(" · "),
-			};
-		}
-		return { status: "not_found", details: `No module found${viaProxyNote}` };
-	} catch (error) {
-		return { status: "unknown", details: "Network error" };
-	}
-}
-
-async function checkPyPi(name) {
-	const url = `https://pypi.org/pypi/${encodeURIComponent(name)}/json`;
-
-	try {
-		const response = await fetch(url);
-
-		if (response.status === 404) {
-			const searchUrl = `https://pypi.org/search/?q=${encodeURIComponent(name)}`;
-			const searchResult = await fetchTextWithCorsFallback(searchUrl, {
-				preferProxy: true,
-			});
-			if (!searchResult.ok) {
-				const status = searchResult.response?.status;
-				return {
-					status: "unknown",
-					details: status ? `Search error: ${status}` : "Search error",
-				};
-			}
-			const searchText = searchResult.data;
-			const matches = searchText.match(/class="package-snippet"/g) || [];
-			const names = [];
-			const nameRegex = /class="package-snippet__name">([^<]+)<\/span>/g;
-			let nameMatch = nameRegex.exec(searchText);
-			while (nameMatch && names.length < 3) {
-				names.push(nameMatch[1]?.trim());
-				nameMatch = nameRegex.exec(searchText);
-			}
-			const total = matches.length;
-			if (total > 0) {
-				const exampleText = formatExamples(names.filter(Boolean));
-				const viaProxyNote = searchResult.viaProxy ? " (via CORS proxy)" : "";
-				return {
-					status: "similar",
-					details: [`${total} results${viaProxyNote}`, exampleText]
-						.filter(Boolean)
-						.join(" · "),
-				};
-			}
-			return { status: "not_found", details: "No package found" };
-		}
-
-		if (!response.ok) {
-			return { status: "unknown", details: `Error: ${response.status}` };
-		}
-
-		const data = await response.json();
-		const version = data?.info?.version;
-		return {
-			status: "taken",
-			details: version ? `${name} ${version}` : `${name} exists`,
-		};
-	} catch (error) {
-		return { status: "unknown", details: "Network error" };
-	}
-}
-
-async function checkRubyGems(name) {
-	const url = `https://rubygems.org/api/v1/gems/${encodeURIComponent(name)}.json`;
-
-	try {
-		const response = await fetch(url);
-
-		if (response.status === 404) {
-			const searchUrl = `https://rubygems.org/api/v1/search.json?query=${encodeURIComponent(
-				name,
-			)}`;
-			const searchResponse = await fetch(searchUrl);
-			if (!searchResponse.ok) {
-				return {
-					status: "unknown",
-					details: `Search error: ${searchResponse.status}`,
-				};
-			}
-			const searchData = await searchResponse.json();
-			const results = Array.isArray(searchData) ? searchData : [];
-			const total = results.length;
-			const examples = results
-				.slice(0, 3)
-				.map((item) => item?.name)
-				.filter(Boolean);
-			if (total > 0) {
-				const exampleText = formatExamples(examples);
-				return {
-					status: "similar",
-					details: [`${total} results`, exampleText]
-						.filter(Boolean)
-						.join(" · "),
-				};
-			}
-			return { status: "not_found", details: "No gem found" };
-		}
-
-		if (!response.ok) {
-			return { status: "unknown", details: `Error: ${response.status}` };
-		}
-
-		const data = await response.json();
-		const version = data?.version;
-		return {
-			status: "taken",
-			details: version ? `${name} ${version}` : `${name} exists`,
-		};
-	} catch (error) {
-		return { status: "unknown", details: "Network error" };
-	}
-}
-
-async function checkMavenCentral(name) {
-	const url = `https://search.maven.org/solrsearch/select?q=${encodeURIComponent(
-		`a:${name}`,
-	)}&rows=1&wt=json`;
-
-	try {
-		const result = await fetchJsonWithCorsFallback(url, { preferProxy: true });
-		if (!result.ok) {
-			const status = result.response?.status;
-			return {
-				status: "unknown",
-				details: status ? `Error: ${status}` : "Network error",
-			};
-		}
-
-		const data = result.data;
-		const found = data?.response?.numFound > 0;
-		const viaProxyNote = result.viaProxy ? " (via CORS proxy)" : "";
-		if (found) {
-			return {
-				status: "taken",
-				details: `Artifact exists${viaProxyNote}`,
-			};
-		}
-
-		const searchUrl = `https://search.maven.org/solrsearch/select?q=${encodeURIComponent(
-			name,
-		)}&rows=3&wt=json`;
-		const searchResult = await fetchJsonWithCorsFallback(searchUrl, {
-			preferProxy: true,
-		});
-		if (!searchResult.ok) {
-			const status = searchResult.response?.status;
-			return {
-				status: "unknown",
-				details: status ? `Search error: ${status}` : "Search error",
-			};
-		}
-		const searchData = searchResult.data;
-		const total = searchData?.response?.numFound || 0;
-		const docs = Array.isArray(searchData?.response?.docs)
-			? searchData.response.docs
-			: [];
-		const examples = docs
-			.slice(0, 3)
-			.map((doc) => doc?.a)
-			.filter(Boolean);
-		if (total > 0) {
-			const exampleText = formatExamples(examples);
-			const searchViaProxyNote = searchResult.viaProxy
-				? " (via CORS proxy)"
-				: "";
-			return {
-				status: "similar",
-				details: [`${total} results${searchViaProxyNote}`, exampleText]
-					.filter(Boolean)
-					.join(" · "),
-			};
-		}
-		return { status: "not_found", details: `No artifact found${viaProxyNote}` };
-	} catch (error) {
-		return { status: "unknown", details: "Network error" };
-	}
-}
-
-function buildResult(
-	name,
-	cratesResult,
-	githubResult,
-	homebrewResult,
-	npmResult,
-	nugetResult,
-	powershellResult,
-	pypiResult,
-	rubyGemsResult,
-	mavenResult,
-) {
-	const riskLevel = calculateRiskLevel(cratesResult, githubResult);
-	return {
-		name,
-		checks: {
-			crates: cratesResult,
-			github: githubResult,
-			homebrew: homebrewResult,
-			npm: npmResult,
-			nuget: nugetResult,
-			powershell: powershellResult,
-			pypi: pypiResult,
-			rubygems: rubyGemsResult,
-			maven: mavenResult,
-		},
-		risk_level: riskLevel,
-	};
-}
-
-function calculateRiskLevel(cratesResult, githubResult) {
-	if (cratesResult.status === "taken" || githubResult.exact) {
-		return "high";
-	}
-
-	if (githubResult.count > 5) {
-		return "medium";
-	}
-
-	if (cratesResult.status === "unknown" || githubResult.status === "unknown") {
-		return "unknown";
-	}
-
-	return "low";
-}
-
-function renderResults(result, enabledServices = SERVICES) {
-	renderTable(result.checks, enabledServices);
-	renderRisk(result);
-	renderSuggestions(result);
-}
-
-function renderTable(checks, enabledServices = SERVICES) {
-	const rows = enabledServices.map((service) => {
-		const result = checks[service.key];
-		if (!result) {
-			return "";
-		}
-		const details = service.formatDetails
-			? service.formatDetails(result)
-			: result.details;
-		return buildRow(service.label, result.status, details);
-	});
-
-	resultsBody.innerHTML = rows.filter(Boolean).join("");
-}
-
-function buildGitHubDetails(github) {
-	if (github.status === "unknown") {
-		return github.details;
-	}
-
-	const examples = github.examples.length
-		? `Examples: ${github.examples.join(", ")}`
-		: "";
-	const count = github.count ? `${github.count} repos` : github.details;
-
-	return [count, examples].filter(Boolean).join(" · ");
-}
-
-function buildRow(label, status, details) {
-	return `
-    <tr>
-			<td data-label="Ecosystem">${label}</td>
-			<td data-label="Status">${formatStatusBadge(status)}</td>
-			<td data-label="Details" class="details-cell">${clampDetails(details)}</td>
-    </tr>
-  `;
-}
-
-function formatStatusBadge(status) {
-	const map = {
-		not_found: { text: "✅ Not found", className: "status-not-found" },
-		taken: { text: "❌ Taken", className: "status-taken" },
-		similar: { text: "⚠️ Similar", className: "status-similar" },
-		unknown: { text: "❓ Unknown", className: "status-unknown" },
-	};
-
-	const item = map[status] || map.unknown;
-	return `<span class="status-badge ${item.className}">${item.text}</span>`;
-}
-
-function renderRisk(result) {
-	const reasons = [];
-
-	if (result.checks.crates.status === "taken") {
-		reasons.push("Exact crate name exists");
-	}
-
-	if (result.checks.github.exact) {
-		reasons.push("Exact GitHub repo name exists");
-	} else if (result.checks.github.count > 5) {
-		reasons.push("Multiple GitHub repos with similar names");
-	}
-
-	if (result.risk_level === "unknown") {
-		reasons.push("crates.io or GitHub did not answer, so risk can't be judged");
-	} else if (reasons.length === 0) {
-		reasons.push("No exact matches detected");
-	}
-
-	riskSummary.innerHTML = `
-    <h3>
-      Collision risk:
-      <span class="risk-level ${result.risk_level}">
-        ${result.risk_level.toUpperCase()}
-      </span>
-    </h3>
-    <ul>
-      ${reasons.map((reason) => `<li>${reason}</li>`).join("")}
-    </ul>
-  `;
-}
-
-async function renderSuggestions(result) {
-	if (result.risk_level === "low") {
-		suggestionsList.innerHTML = '<li class="muted">No suggestions needed.</li>';
-		return;
-	}
-
-	const baseSuggestions = BASE_SUGGESTIONS.map((builder) =>
-		builder(result.name),
-	);
-	const unique = Array.from(new Set(baseSuggestions));
-	const availability = await Promise.all(
-		unique.map((suggestion) => checkCrateAvailabilityOnly(suggestion)),
-	);
-
-	const filtered = unique.filter((_, index) => availability[index]).slice(0, 5);
-
-	if (filtered.length === 0) {
-		suggestionsList.innerHTML =
-			'<li class="muted">No available suggestions found.</li>';
-		return;
-	}
-
-	suggestionsList.innerHTML = filtered
-		.map((suggestion) => `<li>${suggestion}</li>`)
-		.join("");
-}
-
-async function checkCrateAvailabilityOnly(name) {
-	const url = `https://crates.io/api/v1/crates/${encodeURIComponent(name)}`;
-
-	try {
-		const response = await fetch(url);
-		return response.status === 404;
-	} catch (error) {
-		return false;
-	}
-}
+const params = new URLSearchParams(location.search);
+state.kind = KINDS.find((kind) => kind.key === params.get("for")) ?? KINDS[0];
+addNames(params.get("names") ?? "");
