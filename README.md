@@ -1,38 +1,54 @@
 # nametrace
 
-Static, client-only name availability checker for Rust crates, GitHub repos, and other OSS registries.
+Compare project names and see which one is safest to publish. Free, open source, and runs entirely in your browser.
 
 ## Features
 
-- crates.io exact name check
-- GitHub repository name search
-- Homebrew best-effort heuristic
-- npm exact + similar name search
-- NuGet exact + similar name search
-- PowerShell Gallery exact + similar name search (best-effort)
-- PyPI exact + similar name search (best-effort)
-- RubyGems exact + similar name search
-- Maven Central exact + similar name search
-- Deterministic risk scoring (crates.io + GitHub)
-- Deterministic suggestions (filtered via crates.io)
-- Progressive results (render as checks complete)
+- Compare up to 8 names at once, ranked safest first
+- Checks crates.io, npm, PyPI, NuGet, Homebrew formulae and GitHub
+- Choose what you're publishing, so only the registries that matter count
+- Every risk level comes with its reason
+- Suggests variations of a name and checks them when you add them
+- Shareable links, such as `src/index.html?names=foo,bar&for=rust`
+- Light and dark themes, on desktop and phone
 
-## Local usage (Node)
+## How risk is decided
+
+| Risk    | Meaning                                                      |
+| ------- | ------------------------------------------------------------ |
+| High    | Taken on a registry you chose                                |
+| Unknown | A check failed, so the name can't be called clear            |
+| Medium  | A GitHub repo with 100 or more stars has exactly this name   |
+| Low     | None of the above                                            |
+
+## Run it locally
 
 ```bash
 npm install
 npm start
 ```
 
-## GitHub Pages
+Run the tests with `npm test` (Node 20 or later).
 
-1. Push this repo to GitHub.
-2. In repository settings → Pages → Source, choose the main branch and root folder.
-3. Save. Your site will be available at the GitHub Pages URL.
+## Host it on GitHub Pages
 
-## Notes
+In the repository settings, open Pages and choose the main branch and root folder. There is no build step.
 
-- GitHub Search API is rate-limited to 60 requests/hour/IP for unauthenticated requests.
-- PowerShell Gallery, PyPI search, and Maven Central may use a CORS proxy fallback.
-- App sources live in src/; root index.html redirects to src/index.html for Pages.
-- All checks are best-effort and may change over time.
+## Limits
+
+- GitHub allows 10 searches a minute without signing in, and each name uses one. If you hit the limit, wait a minute and choose "Retry failed checks".
+- RubyGems, Maven Central and PowerShell Gallery can't be read reliably from a browser, so the app links to them instead.
+- A free name isn't reserved. Registries may still refuse it, for example if it's too close to an existing name.
+- This isn't a trademark search.
+
+## Privacy
+
+There is no server, account or tracking. Your browser sends the names you enter directly to the registries it checks. Fonts load from Google Fonts.
+
+## Add a registry
+
+Add an entry to `REGISTRIES` in `src/registries.js`, then add its key to the matching kinds in `src/risk.js`. Its API must allow cross-origin requests, including on 404 responses.
+
+## License
+
+[MIT](LICENSE)
