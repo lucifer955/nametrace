@@ -2,6 +2,8 @@
 
 Compare project names and see which one is safest to publish. Free, open source, and runs entirely in your browser.
 
+**Try it: [nametrace.vercel.app](https://nametrace.vercel.app)**
+
 ## Features
 
 - Compare up to 8 names at once, ranked safest first
@@ -9,7 +11,7 @@ Compare project names and see which one is safest to publish. Free, open source,
 - Choose what you're publishing, so only the registries that matter count
 - Every risk level comes with its reason
 - Suggests variations of a name and checks them when you add them
-- Shareable links, such as `src/index.html?names=foo,bar&for=rust`
+- Shareable links, such as [`?names=foo,bar&for=rust`](https://nametrace.vercel.app/src/index.html?names=foo,bar&for=rust)
 - Light and dark themes, on desktop and phone
 
 ## How risk is decided
@@ -30,9 +32,9 @@ npm start
 
 Run the tests with `npm test` (Node 20 or later).
 
-## Host it on GitHub Pages
+## Hosting
 
-In the repository settings, open Pages and choose the main branch and root folder. There is no build step.
+The live site runs on Vercel, which deploys every change to `main`. The app is plain static files with no build step, so any static host works.
 
 ## Limits
 
