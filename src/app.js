@@ -216,14 +216,17 @@ async function handleCheck() {
 		return;
 	}
 	const checks = clearOutput(enabledServices);
+	// `checks` starts with placeholders, so track real results separately.
+	const completed = new Set();
 	let riskReady = false;
 
 	const pending = enabledServices.map((service) =>
 		service.check(name).then((result) => {
 			checks[service.key] = result;
+			completed.add(service.key);
 			renderTable(checks, enabledServices);
 
-			if (!riskReady && checks.crates && checks.github) {
+			if (!riskReady && completed.has("crates") && completed.has("github")) {
 				const resultData = buildResult(
 					name,
 					checks.crates,
@@ -894,6 +897,10 @@ function calculateRiskLevel(cratesResult, githubResult) {
 		return "medium";
 	}
 
+	if (cratesResult.status === "unknown" || githubResult.status === "unknown") {
+		return "unknown";
+	}
+
 	return "low";
 }
 
@@ -966,7 +973,9 @@ function renderRisk(result) {
 		reasons.push("Multiple GitHub repos with similar names");
 	}
 
-	if (reasons.length === 0) {
+	if (result.risk_level === "unknown") {
+		reasons.push("crates.io or GitHub did not answer, so risk can't be judged");
+	} else if (reasons.length === 0) {
 		reasons.push("No exact matches detected");
 	}
 
