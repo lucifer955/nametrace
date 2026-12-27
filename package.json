@@ -2,8 +2,10 @@
 	"name": "nametrace",
 	"version": "0.1.0",
 	"private": true,
+	"type": "module",
 	"description": "Static name availability checker for OSS projects.",
 	"scripts": {
+		"test": "node --test",
 		"start": "live-server --open=src/index.html --port=5173"
 	},
 	"devDependencies": {
